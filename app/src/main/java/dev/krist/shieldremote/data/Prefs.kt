@@ -248,6 +248,11 @@ class Prefs(context: Context) {
     fun addRejectedLink(uri: String) = sp.edit().putStringSet("rejected_links", rejectedLinks + uri).apply()
     fun setLaunchMethod(pkg: String, uri: String) = sp.edit().putString("launch_$pkg", uri).apply()
 
+    /** Armed sleep timer (wall-clock end + original length), so it survives the process being killed. */
+    var sleepTimer: dev.krist.shieldremote.features.SleepTimerState
+        get() = dev.krist.shieldremote.features.SleepTimerState(sp.getLong("sleep_ends", 0L), sp.getLong("sleep_total", 0L))
+        set(v) = sp.edit().putLong("sleep_ends", v.endsAt).putLong("sleep_total", v.totalMs).apply()
+
     var askedNotifications: Boolean
         get() = sp.getBoolean("asked_notif", false)
         set(v) = sp.edit().putBoolean("asked_notif", v).apply()

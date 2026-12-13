@@ -137,6 +137,7 @@ interface RemoteActions : KeySink {
     fun openSettings()
     fun openMoreKeys()
     fun editShortcuts()
+    fun openSleepTimer() {}
 }
 
 /** Mirrors a row's order for left-handed mode while keeping each child (icons, text) left-to-right. */
@@ -154,7 +155,7 @@ private fun Sized(scale: Float, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun RemoteScreen(state: RemoteState, touchpad: Boolean, shortcuts: List<Shortcut>, actions: RemoteActions, layout: Settings = Settings()) {
+fun RemoteScreen(state: RemoteState, touchpad: Boolean, shortcuts: List<Shortcut>, actions: RemoteActions, layout: Settings = Settings(), timer: dev.krist.shieldremote.features.SleepTimerState = dev.krist.shieldremote.features.SleepTimerState()) {
     val view = LocalView.current
     val scale = when (layout.buttonSize) { 0 -> 0.86f; 2 -> 1.14f; else -> 1f }
     val left = layout.leftHanded
@@ -168,6 +169,10 @@ fun RemoteScreen(state: RemoteState, touchpad: Boolean, shortcuts: List<Shortcut
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Header(state, touchpad, actions)
+            if (timer.active) {
+                Spacer(Modifier.height(10.dp))
+                SleepTimerChip(timer, onClick = { actions.openSleepTimer() })
+            }
             Spacer(Modifier.height(14.dp))
             if (layout.showExtraKeys) Sized(scale) {
                 Mirrored(left) { ltr ->
@@ -288,6 +293,7 @@ private fun PowerTopButton(actions: RemoteActions) {
             DropdownMenuItem(text = { Text("Power (toggle)") }, onClick = { menu = false; actions.power(Remote.Key.POWER) })
             DropdownMenuItem(text = { Text("Sleep") }, onClick = { menu = false; actions.power(Remote.Key.SLEEP) })
             DropdownMenuItem(text = { Text("Wake") }, onClick = { menu = false; actions.power(Remote.Key.WAKEUP) })
+            DropdownMenuItem(text = { Text("Sleep timer…") }, onClick = { menu = false; actions.openSleepTimer() })
         }
     }
 }
@@ -329,6 +335,7 @@ private fun Header(state: RemoteState, touchpad: Boolean, actions: RemoteActions
             Box(Modifier.align(Alignment.CenterStart)) {
                 TopCircle(Icons.Rounded.MoreVert, "More") { menu = true }
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Sleep timer…") }, onClick = { menu = false; actions.openSleepTimer() })
                     DropdownMenuItem(text = { Text("Reconnect now") }, onClick = { menu = false; actions.reconnect() })
                     DropdownMenuItem(text = { Text("Devices…") }, onClick = { menu = false; actions.openDevices() })
                     DropdownMenuItem(text = { Text("Pair another device") }, onClick = { menu = false; actions.pairNew() })

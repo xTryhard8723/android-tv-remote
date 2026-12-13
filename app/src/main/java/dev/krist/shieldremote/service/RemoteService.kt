@@ -39,6 +39,9 @@ class RemoteService : Service() {
         const val ACTION_KEY = "dev.krist.shieldremote.KEY"
         const val ACTION_STOP = "dev.krist.shieldremote.STOP"
         const val EXTRA_CODE = "code"
+        const val ACTION_TIMER_CANCEL = "dev.krist.shieldremote.TIMER_CANCEL"
+        const val ACTION_TIMER_EXTEND = "dev.krist.shieldremote.TIMER_EXTEND"
+        const val ACTION_SYNC = "dev.krist.shieldremote.SYNC"
 
         /** PendingIntent that presses [code] on the TV; usable from widgets and notifications. */
         fun keyIntent(context: Context, code: Int): PendingIntent = PendingIntent.getForegroundService(
@@ -50,11 +53,14 @@ class RemoteService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val controller get() = (application as App).controller
+    private lateinit var calls: dev.krist.shieldremote.features.CallMonitor
+    private var tickJob: kotlinx.coroutines.Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        calls = dev.krist.shieldremote.features.CallMonitor(this) { controller.onCallState(it) }
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         runCatching { ServiceCompat.startForeground(this, ID, build(controller.state.value), type) }
             .onFailure { stopSelf(); return }
@@ -64,7 +70,10 @@ class RemoteService : Service() {
             }
         }
         // drop(1): the initial value may predate onStartCommand's wake-up for widget presses.
-        scope.launch { controller.keepAlive.drop(1).collect { if (!it) stopSelf() } }
+        scope.launch { controller.keepAlive.drop(1).collect { if (!it && !controller.backgroundHoldNeeded()) stopSelf() } }
+        // Sleep timer countdown + pause-on-call registration follow state/settings.
+        scope.launch { controller.sleepTimer.collect { syncFeatures() } }
+        scope.launch { controller.settings.map { it.pauseOnCall to it.notifications }.distinctUntilChanged().collect { syncFeatures() } }
         // Master "App notifications" switch off: remove the notification by stopping the service.
         scope.launch { controller.settings.collect { if (!it.notifications) { ServiceCompat.stopForeground(this@RemoteService, ServiceCompat.STOP_FOREGROUND_REMOVE); stopSelf() } } }
     }
@@ -83,13 +92,31 @@ class RemoteService : Service() {
                 val code = intent.getIntExtra(EXTRA_CODE, 0)
                 if (code != 0) controller.key(code)
             }
-            ACTION_STOP -> { controller.disconnectNow(); stopSelf() }
+            ACTION_STOP -> { controller.disconnectNow(); if (!controller.sleepTimer.value.active) stopSelf() }
+            ACTION_TIMER_CANCEL -> controller.cancelSleepTimer()
+            ACTION_TIMER_EXTEND -> controller.extendSleepTimer()
+            ACTION_SYNC -> {}
             else -> if (!controller.keepAlive.value) controller.wakeForBackgroundCommand()
         }
+        syncFeatures()
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    private fun syncFeatures() {
+        val cfg = controller.settings.value
+        if (cfg.pauseOnCall && cfg.notifications) calls.start() else calls.stop()
+        val timer = controller.sleepTimer.value.active
+        if (timer && tickJob?.isActive != true) tickJob = scope.launch {
+            while (controller.sleepTimer.value.active) {
+                runCatching { NotificationManagerCompat.from(this@RemoteService).notify(ID, build(controller.state.value)) }
+                kotlinx.coroutines.delay(1_000)
+            }
+        }
+        if (!timer) { tickJob?.cancel(); tickJob = null }
+        runCatching { NotificationManagerCompat.from(this).notify(ID, build(controller.state.value)) }
+    }
+
+    override fun onDestroy() { if (::calls.isInitialized) calls.stop(); scope.cancel(); super.onDestroy() }
 
     /** Settings › Notifications › buttons, in the user's order (max 5). */
     private fun buttonRow(keys: List<String>): RemoteViews = RemoteViews(packageName, R.layout.notif_buttons).apply {
@@ -137,10 +164,12 @@ class RemoteService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, RemoteService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val cfg = controller.settings.value
+        val timer = controller.sleepTimer.value
+        val timerText = if (timer.active) "Sleep timer " + dev.krist.shieldremote.features.SleepTimer.formatRemaining(timer.remainingMs(System.currentTimeMillis())) else null
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_remote)
             .setContentTitle(st.device?.name ?: "Android TV Remote")
-            .setContentText(status + volumeSuffix(st.volume) + if (cfg.notifRemote) " · expand for remote" else "")
+            .setContentText((timerText?.let { "$it · " } ?: "") + status + volumeSuffix(st.volume) + if (cfg.notifRemote && timerText == null) " · expand for remote" else "")
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(true)
@@ -153,6 +182,11 @@ class RemoteService : Service() {
             b.setStyle(NotificationCompat.DecoratedCustomViewStyle())
             if (cfg.notifButtons.isNotEmpty()) b.setCustomContentView(buttonRow(cfg.notifButtons))
             b.setCustomBigContentView(remoteViews(cfg.notifButtons))
+        }
+        if (timer.active) {
+            val cancel = PendingIntent.getForegroundService(this, 3, Intent(this, RemoteService::class.java).setAction(ACTION_TIMER_CANCEL), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val extend = PendingIntent.getForegroundService(this, 4, Intent(this, RemoteService::class.java).setAction(ACTION_TIMER_EXTEND), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            b.addAction(0, "Cancel timer", cancel).addAction(0, "+15 min", extend)
         }
         return b.addAction(0, "Disconnect", stop)
             .build()

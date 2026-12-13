@@ -27,7 +27,7 @@ object Remote {
         const val MEDIA_PLAY_PAUSE = 85; const val MEDIA_NEXT = 87; const val MEDIA_PREVIOUS = 88
         const val MEDIA_REWIND = 89; const val MEDIA_FAST_FORWARD = 90
         const val VOLUME_MUTE = 164; const val INFO = 165; const val SETTINGS = 176; const val APP_SWITCH = 187
-        const val MEDIA_STOP = 86; const val CHANNEL_UP = 166; const val CHANNEL_DOWN = 167; const val GUIDE = 172
+        const val MEDIA_STOP = 86; const val MEDIA_PLAY = 126; const val MEDIA_PAUSE = 127; const val CHANNEL_UP = 166; const val CHANNEL_DOWN = 167; const val GUIDE = 172
         const val SHIFT_LEFT = 59
         const val CAPTIONS = 175; const val TV_INPUT = 178; const val ASSIST = 219; const val SLEEP = 223; const val WAKEUP = 224
     }

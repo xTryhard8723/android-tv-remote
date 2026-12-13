@@ -21,6 +21,8 @@ The sideloaded app is shipped as `AndroidTVRemote.apk` (package `dev.krist.shiel
 - **Volume and mute** (hold to repeat). Volume numbers are hidden when the device reports 0, which happens if a TV or AVR controls volume over CEC.
 - **Power button** in the top bar: tap to toggle, hold for Power / Sleep / Wake. If the device is asleep and the link is down, a tap reconnects and wakes it.
 - **TV status** on the device pill: a colored dot on the TV icon shows **green** when the device is on, **yellow** when it is asleep, and **red** when it is off or disconnected.
+- **Sleep timer** for any app: choose 15 / 30 / 45 / 60 / 90 minutes or a custom time from **Sleep timer…** in the ⋮ menu or the power button's long-press menu. When it runs out, the TV is paused and then put to sleep (skipped if it is already asleep). The remaining time shows under the top bar and in the notification, which has **Cancel timer** and **+15 min** actions. The timer keeps running with the app closed or the screen off, and is restored after a reboot.
+- **Pause TV on incoming call** (Settings › Calls, off by default): pauses playback when a call rings or is answered, and optionally resumes it when the call ends if the remote paused it. Needs the Phone permission.
 - **Keyboard typing** straight into the focused text field on the TV
 - **App shortcuts** with original app logos (Netflix, YouTube, Jellyfin, and more), generic icons, or a picture from your gallery
 - **Stays connected**: a foreground service with automatic reconnect, and controls in the notification

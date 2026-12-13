@@ -67,6 +67,8 @@ interface SettingsActions {
     fun exportSettings()
     fun importSettings()
     fun resetSettings()
+    /** Turn "Pause TV on incoming call" on/off; enabling may first ask for the Phone permission. */
+    fun setPauseOnCall(enabled: Boolean) { update { it.copy(pauseOnCall = enabled) } }
 }
 
 private val NOTIF_LABELS = mapOf(
@@ -167,6 +169,10 @@ fun SettingsScreen(s: Settings, devices: List<SavedDevice>, tvModel: String, ver
                 }
                 NavItem("Test microphone", "Records 3 s and plays it back, with the level", a::testMicrophone)
                 NavItem("Play last voice search", "Hear exactly what was sent to the TV", a::playLastVoice)
+            }
+            Section("Calls") {
+                SwitchItem("Pause TV on incoming call", "Pauses playback when a call rings or is answered. Needs the Phone permission.", s.pauseOnCall) { v -> a.setPauseOnCall(v) }
+                SwitchItem("Resume after call", "Continues playback when the call ends, only if the remote paused it", s.resumeAfterCall, enabled = s.pauseOnCall) { v -> a.update { it.copy(resumeAfterCall = v) } }
             }
             Section("Shortcuts & devices") {
                 NavItem("App shortcuts", "Add, edit, test and reorder", a::manageShortcuts)

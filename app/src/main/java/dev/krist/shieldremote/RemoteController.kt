@@ -154,6 +154,12 @@ class RemoteController(private val context: Context) {
         RemoteState(device = prefs.activeDevice, devices = prefs.devices, link = if (prefs.activeDevice == null) Link.NO_DEVICE else Link.PAUSED)
     )
     val state: StateFlow<RemoteState> = _state.asStateFlow()
+    private val _sleepTimer = MutableStateFlow(prefs.sleepTimer)
+    /** Armed sleep timer (endsAt == 0 when none). */
+    val sleepTimer: StateFlow<dev.krist.shieldremote.features.SleepTimerState> = _sleepTimer.asStateFlow()
+    private var timerJob: Job? = null
+    private val callLogic = dev.krist.shieldremote.features.CallPauseLogic()
+
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
@@ -238,6 +244,7 @@ class RemoteController(private val context: Context) {
         // No notifications allowed = no foreground service = disconnect when leaving the app.
         val minutes = if (_settings.value.notifications) _settings.value.graceMinutes else 0
         if (minutes < 0) { graceJob = null; return } // "always while the notification is shown"
+        if (backgroundHoldNeeded()) { graceJob = null; wanted.value = true; return } // sleep timer / pause-on-call need the link
         graceJob = scope.launch {
             if (minutes > 0) delay(minutes.coerceAtMost(60) * 60_000L) else delay(1_500) // brief debounce for app switches
             wanted.value = false
@@ -876,4 +883,140 @@ class RemoteController(private val context: Context) {
             kick.trySend(Unit)
         }
     }
+
+    // ---------------------------------------------------------------- sleep timer & calls
+
+    /** True while a background feature needs the foreground service and the link kept alive. */
+    fun backgroundHoldNeeded(): Boolean =
+        (_sleepTimer.value.active && _settings.value.notifications) ||
+            (_settings.value.pauseOnCall && _settings.value.notifications)
+
+    private fun persistTimer(s: dev.krist.shieldremote.features.SleepTimerState) {
+        prefs.sleepTimer = s
+        _sleepTimer.value = s
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        val s = dev.krist.shieldremote.features.SleepTimer.start(minutes, System.currentTimeMillis())
+        persistTimer(s)
+        trace("sleep timer: ${minutes} min")
+        armTimerJob()
+        dev.krist.shieldremote.features.TimerAlarms.schedule(context, s.endsAt)
+        holdInBackground()
+    }
+
+    fun extendSleepTimer(minutes: Int = dev.krist.shieldremote.features.SleepTimer.EXTEND_MINUTES) {
+        val s = _sleepTimer.value
+        if (!s.active) return
+        val n = dev.krist.shieldremote.features.SleepTimer.extend(s, System.currentTimeMillis(), minutes)
+        persistTimer(n)
+        trace("sleep timer: +$minutes min")
+        armTimerJob()
+        dev.krist.shieldremote.features.TimerAlarms.schedule(context, n.endsAt)
+    }
+
+    fun cancelSleepTimer() {
+        if (!_sleepTimer.value.active) return
+        persistTimer(dev.krist.shieldremote.features.SleepTimer.cancel())
+        timerJob?.cancel(); timerJob = null
+        dev.krist.shieldremote.features.TimerAlarms.cancel(context)
+        trace("sleep timer: cancelled")
+        releaseBackgroundHoldIfIdle()
+    }
+
+    /** Restores a persisted timer after process start (called from App / the alarm receiver). */
+    fun restoreSleepTimer() {
+        val s = prefs.sleepTimer
+        _sleepTimer.value = s
+        if (!s.active) return
+        if (s.expired(System.currentTimeMillis())) fireSleepTimer() else { armTimerJob(); dev.krist.shieldremote.features.TimerAlarms.schedule(context, s.endsAt) }
+    }
+
+    private fun armTimerJob() {
+        timerJob?.cancel()
+        timerJob = scope.launch {
+            while (true) {
+                val s = _sleepTimer.value
+                if (!s.active) return@launch
+                val left = s.endsAt - System.currentTimeMillis()
+                if (left <= 0) { fireSleepTimer(); return@launch }
+                delay(minOf(left, 15_000L))
+            }
+        }
+    }
+
+    /** Timer expired: reconnect if needed, MEDIA_PAUSE, then KEYCODE_SLEEP (skipped if the TV reports asleep). */
+    fun fireSleepTimer() {
+        val s = _sleepTimer.value
+        if (!s.active) return
+        persistTimer(dev.krist.shieldremote.features.SleepTimer.cancel())
+        timerJob?.cancel(); timerJob = null
+        dev.krist.shieldremote.features.TimerAlarms.cancel(context)
+        fireJob = scope.launch {
+            try {
+                if (deviceFlow.value == null) return@launch
+                wakeForTimer()
+                val up = awaitConnected(20_000)
+                // Give the TV a moment to report remote_start (power state) after the session is ready.
+                if (up) delay(700)
+                val st = _state.value
+                val plan = dev.krist.shieldremote.features.SleepTimerExpiry.plan(if (st.link == Link.CONNECTED) st.isOn else null)
+                if (plan.isEmpty()) { trace("sleep timer: TV already asleep, nothing sent"); return@launch }
+                if (!up) { trace("sleep timer: TV not reachable, nothing sent"); return@launch }
+                for (step in plan) {
+                    when (step) {
+                        dev.krist.shieldremote.features.TimerStep.PAUSE -> { trace("sleep timer: MEDIA_PAUSE"); key(Remote.Key.MEDIA_PAUSE) }
+                        dev.krist.shieldremote.features.TimerStep.SLEEP -> { trace("sleep timer: SLEEP"); key(Remote.Key.SLEEP) }
+                    }
+                    delay(600)
+                }
+                delay(1_500) // let queued keys flush before the link may be dropped
+            } finally {
+                releaseBackgroundHoldIfIdle()
+            }
+        }
+    }
+
+    private var fireJob: Job? = null
+
+    /** True while an expired timer is reconnecting / sending pause + sleep. */
+    fun sleepTimerFiring(): Boolean = fireJob?.isActive == true
+
+    /** Suspends until the expiry sequence is done (used by the alarm receiver to keep the process alive). */
+    suspend fun awaitSleepTimerFire() { fireJob?.join() }
+
+    private fun wakeForTimer() {
+        if (deviceFlow.value == null) return
+        wanted.value = true
+        kick.trySend(Unit)
+    }
+
+    private fun holdInBackground() {
+        if (!foreground && backgroundHoldNeeded()) { graceJob?.cancel(); graceJob = null; wanted.value = true }
+    }
+
+    private fun releaseBackgroundHoldIfIdle() {
+        if (!foreground && !backgroundHoldNeeded()) startGrace()
+    }
+
+    /** Called by the service whenever the pause-on-call setting changes. */
+    fun onCallFeatureChanged() {
+        if (!_settings.value.pauseOnCall) callLogic.reset()
+        if (!foreground) { if (backgroundHoldNeeded()) holdInBackground() else releaseBackgroundHoldIfIdle() }
+    }
+
+    fun onCallState(state: dev.krist.shieldremote.features.CallState) {
+        val cfg = _settings.value
+        val st = _state.value
+        val connected = st.link == Link.CONNECTED && session?.ready == true
+        val awake = st.isOn != false
+        val action = callLogic.onCallState(state, cfg.pauseOnCall, cfg.resumeAfterCall, connected, awake)
+        trace("call: $state → $action (enabled=${cfg.pauseOnCall}, connected=$connected, awake=$awake)")
+        when (action) {
+            dev.krist.shieldremote.features.CallAction.PAUSE -> key(Remote.Key.MEDIA_PAUSE)
+            dev.krist.shieldremote.features.CallAction.PLAY -> key(Remote.Key.MEDIA_PLAY)
+            dev.krist.shieldremote.features.CallAction.NONE -> {}
+        }
+    }
+
 }

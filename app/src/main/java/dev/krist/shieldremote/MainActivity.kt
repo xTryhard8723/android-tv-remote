@@ -44,7 +44,7 @@ import android.view.WindowManager
 import dev.krist.shieldremote.ui.ShieldTheme
 import dev.krist.shieldremote.ui.ShortcutsSheet
 
-private enum class SheetKind { NONE, MORE, DEVICES, SHORTCUTS, DEBUG }
+private enum class SheetKind { NONE, MORE, DEVICES, SHORTCUTS, DEBUG, SLEEP_TIMER }
 
 class MainActivity : ComponentActivity() {
     private val controller get() = (application as App).controller
@@ -136,6 +136,16 @@ class MainActivity : ComponentActivity() {
                 val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
                     controller.micPermissionResult(ok)
                 }
+                val phoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                    if (ok) {
+                        controller.updateSettings { it.copy(pauseOnCall = true) }
+                        controller.onCallFeatureChanged()
+                        (application as App).startKeepAliveService()
+                    } else {
+                        controller.updateSettings { it.copy(pauseOnCall = false) }
+                        Toast.makeText(this, "Phone permission denied: pause on incoming call stays off", Toast.LENGTH_LONG).show()
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     controller.events.collect { e ->
@@ -199,6 +209,7 @@ class MainActivity : ComponentActivity() {
                         override fun openSettings() { showSettings = true }
                         override fun openMoreKeys() { sheet = SheetKind.MORE }
                         override fun editShortcuts() { sheet = SheetKind.SHORTCUTS }
+                        override fun openSleepTimer() { sheet = SheetKind.SLEEP_TIMER }
                     }
                     if (showSettings) {
                         SettingsScreen(settings, state.devices, state.tvModel, appVersion(), object : SettingsActions {
@@ -222,9 +233,20 @@ class MainActivity : ComponentActivity() {
                             override fun exportSettings() { exportLauncher.launch("android-tv-remote-settings.json") }
                             override fun importSettings() { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
                             override fun resetSettings() { controller.resetSettings(); Toast.makeText(this@MainActivity, "Settings reset", Toast.LENGTH_SHORT).show() }
+                            override fun setPauseOnCall(enabled: Boolean) {
+                                if (!enabled) {
+                                    controller.updateSettings { it.copy(pauseOnCall = false) }
+                                    controller.onCallFeatureChanged()
+                                } else if (hasPerm(Manifest.permission.READ_PHONE_STATE)) {
+                                    controller.updateSettings { it.copy(pauseOnCall = true) }
+                                    controller.onCallFeatureChanged()
+                                    (application as App).startKeepAliveService()
+                                } else phoneLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                            }
                         })
                     } else {
-                        RemoteScreen(state, touchpad, shortcuts, actions, settings)
+                        val timer by controller.sleepTimer.collectAsStateWithLifecycle()
+                        RemoteScreen(state, touchpad, shortcuts, actions, settings, timer)
                     }
                     val close = { sheet = SheetKind.NONE }
                     when (sheet) {
@@ -241,6 +263,20 @@ class MainActivity : ComponentActivity() {
                         SheetKind.DEBUG -> {
                             val lines by controller.trace.collectAsState()
                             dev.krist.shieldremote.ui.DebugSheet(lines, close)
+                        }
+                        SheetKind.SLEEP_TIMER -> {
+                            val timer by controller.sleepTimer.collectAsStateWithLifecycle()
+                            dev.krist.shieldremote.ui.SleepTimerSheet(
+                                timer,
+                                onStart = { m ->
+                                    controller.startSleepTimer(m)
+                                    (application as App).startKeepAliveService()
+                                    if (!controller.settings.value.notifications) Toast.makeText(this@MainActivity, "Notifications are off: the timer may not fire if the app is closed", Toast.LENGTH_LONG).show()
+                                },
+                                onExtend = { controller.extendSleepTimer() },
+                                onCancel = { controller.cancelSleepTimer() },
+                                onDismiss = close,
+                            )
                         }
                         SheetKind.NONE -> {}
                     }

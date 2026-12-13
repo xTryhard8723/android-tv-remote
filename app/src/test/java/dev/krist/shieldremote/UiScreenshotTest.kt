@@ -11,6 +11,9 @@ import dev.krist.shieldremote.ui.MoreKeysSheet
 import dev.krist.shieldremote.ui.PairingContent
 import dev.krist.shieldremote.ui.RemoteActions
 import dev.krist.shieldremote.ui.RemoteScreen
+import dev.krist.shieldremote.ui.SleepTimerSheet
+import dev.krist.shieldremote.ui.SleepTimerChip
+import dev.krist.shieldremote.features.SleepTimerState
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.ui.unit.dp
 import dev.krist.shieldremote.data.Shortcut
@@ -21,6 +24,9 @@ import androidx.compose.foundation.layout.padding
 import dev.krist.shieldremote.ui.ShieldTheme
 import dev.krist.shieldremote.ui.ShortcutsSheet
 import org.junit.Test
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import dev.krist.shieldremote.data.Settings
 import dev.krist.shieldremote.ui.SettingsScreen
 import dev.krist.shieldremote.ui.SettingsActions
@@ -66,6 +72,21 @@ abstract class UiShots(private val mode: String) {
     private fun shot(name: String, content: @Composable () -> Unit) =
         captureRoboImage("build/screenshots/${name}_$mode.png") { ShieldTheme { content() } }
 
+    @Test fun sleepTimerSheet() = shot("sleep_timer_sheet") {
+        SleepTimerSheet(SleepTimerState(), {}, {}, {}, {}, inSheet = false)
+    }
+    @Test fun sleepTimerRunning() = shot("sleep_timer_running") {
+        val now = System.currentTimeMillis()
+        val timer = SleepTimerState(endsAt = now + 42 * 60_000L + 10_000L, totalMs = 45 * 60_000L)
+        androidx.compose.foundation.layout.Column {
+            SleepTimerChip(timer, {})
+            SleepTimerSheet(timer, {}, {}, {}, {}, inSheet = false)
+        }
+    }
+    @Test fun remoteWithTimerChip() = shot("remote_timer_chip") {
+        val timer = SleepTimerState(endsAt = System.currentTimeMillis() + 27 * 60_000L, totalMs = 30 * 60_000L)
+        RemoteScreen(base, false, Prefs.DEFAULT_SHORTCUTS, noop, timer = timer)
+    }
     @Test fun pairingList() = shot("pairing_list") {
         PairingContent(0, found, null, null, null, "", {}, false, {}, {}, {}, {}, {})
     }
@@ -131,3 +152,24 @@ class UiScreenshotsSystemDark : UiShots("sysdark")
 
 @Config(qualifiers = "w412dp-h891dp-notnight-xxhdpi")
 class UiScreenshotsSystemLight : UiShots("syslight")
+
+/** Settings › Calls, scrolled into view. Separate class so its ComposeTestRule doesn't blank the other captures. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], application = android.app.Application::class, qualifiers = "w412dp-h891dp-xxhdpi")
+class SettingsCallsScreenshotTest {
+    @get:org.junit.Rule val composeRule = androidx.compose.ui.test.junit4.createComposeRule()
+    private val dev = SavedDevice("1", "192.168.1.50", "SHIELD", "SHIELD")
+    private val dev2 = SavedDevice("2", "192.168.1.51", "Bedroom SHIELD", "Bedroom SHIELD")
+    @Test fun settingsCalls() {
+        composeRule.setContent {
+            ShieldTheme { SettingsScreen(Settings(pauseOnCall = true, resumeAfterCall = true), listOf(dev, dev2), "NVIDIA SHIELD Android TV", "1.0.14 (15)", object : SettingsActions {
+            override fun update(f: (Settings) -> Settings) {}
+            override fun back() {}; override fun openNotificationSettings() {}; override fun manageShortcuts() {}; override fun manageDevices() {}
+            override fun pairNew() {}; override fun diagnostics() {}; override fun exportSettings() {}; override fun importSettings() {}; override fun resetSettings() {}
+        }) }
+        }
+        composeRule.onNodeWithText("Resume after call").performScrollTo()
+        composeRule.onRoot().captureRoboImage("build/screenshots/settings_calls.png")
+    }
+}

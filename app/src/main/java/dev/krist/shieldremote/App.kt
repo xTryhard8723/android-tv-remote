@@ -33,6 +33,8 @@ class App : Application() {
             }
         )
         watchConnection()
+        controller.restoreSleepTimer()
+        if (controller.backgroundHoldNeeded()) startKeepAliveService()
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 controller.onForeground()

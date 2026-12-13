@@ -44,6 +44,9 @@ data class Settings(
     // Voice
     val voiceStreaming: Boolean = true,
     val voiceLive: Boolean = false,      // false = buffered upload after you stop speaking (reliable)   // false = always use the phone's speech recognizer
+    // Calls
+    val pauseOnCall: Boolean = false,    // pause the TV when a phone call rings / is answered (needs Phone permission)
+    val resumeAfterCall: Boolean = false, // resume playback when the call ends, only if we paused it
 ) {
     /** 0 auto, 1 text edits only, 2 key events only (RemoteController's typing transport). */
     val keyboardMode: Int get() = if (alwaysKeys) 2 else if (keyFallback) 0 else 1
@@ -55,6 +58,7 @@ data class Settings(
         put("buttonSize", buttonSize); put("leftHanded", leftHanded); put("touchpadSensitivity", touchpadSensitivity.toDouble()); put("longPressMs", longPressMs); put("repeatMs", repeatMs)
         put("volumeKeys", volumeKeys); put("autoKeyboard", autoKeyboard); put("liveTyping", liveTyping); put("keyFallback2", keyFallback); put("alwaysKeys", alwaysKeys)
         put("haptics", haptics); put("sound", sound); put("accent", accent); put("amoled", amoled); put("textScale", textScale.toDouble()); put("voiceStreaming3", voiceStreaming); put("voiceLive", voiceLive)
+        put("pauseOnCall", pauseOnCall); put("resumeAfterCall", resumeAfterCall)
     }
 
     companion object {
@@ -76,6 +80,7 @@ data class Settings(
                 i("haptics", d.haptics).coerceIn(0, 3), b("sound", d.sound), i("accent", d.accent).coerceIn(0, ACCENTS.size - 1), b("amoled", d.amoled), f("textScale", d.textScale).coerceIn(0.85f, 1.3f),
                 b("voiceStreaming3", d.voiceStreaming),
                 voiceLive = b("voiceLive", d.voiceLive),
+                pauseOnCall = b("pauseOnCall", d.pauseOnCall), resumeAfterCall = b("resumeAfterCall", d.resumeAfterCall),
             )
         }
 
