@@ -89,9 +89,13 @@ fun DPad(sink: KeySink, diameter: Dp, modifier: Modifier = Modifier) {
                     scope.launch {
                         runPress(code, if (code == Remote.Key.DPAD_CENTER) Hold.LONG_PRESS else Hold.REPEAT, sink, view) { released.await() }
                     }
-                    waitForUpOrCancellation()
-                    released.complete(Unit)
-                    active = NONE
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        // Also on cancellation of this handler, so the press (or OK long-press) always ends.
+                        released.complete(Unit)
+                        active = NONE
+                    }
                 }
             },
         contentAlignment = Alignment.Center,
@@ -164,12 +168,14 @@ fun TouchPad(sink: KeySink, modifier: Modifier = Modifier) {
                     var acc = Offset.Zero
                     var moved = false
                     var longSent = false
+                    var finished = false
                     var steps = 0
                     var twoFinger = false
                     val longJob = scope.launch {
                         kotlinx.coroutines.delay(LONG_PRESS_MS)
                         if (!moved) { longSent = true; haptic(view, true); sink.down(Remote.Key.DPAD_CENTER) }
                     }
+                    try {
                     while (true) {
                         val ev = awaitPointerEvent()
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
@@ -208,6 +214,16 @@ fun TouchPad(sink: KeySink, modifier: Modifier = Modifier) {
                         sink.short(code); hapticTick(view)
                     }
                     flash = false
+                    finished = true
+                    } finally {
+                        // Handler cancelled (touchpad left the screen / pointer input reset): stop the pending
+                        // long-press and release a long OK that was already started.
+                        if (!finished) {
+                            longJob.cancel()
+                            if (longSent) sink.up(Remote.Key.DPAD_CENTER)
+                            flash = false
+                        }
+                    }
                 }
             },
         contentAlignment = Alignment.Center,

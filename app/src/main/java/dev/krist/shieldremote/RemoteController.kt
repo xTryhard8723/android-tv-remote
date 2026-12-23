@@ -236,6 +236,7 @@ class RemoteController(private val context: Context) {
     fun onBackground() {
         foreground = false
         voiceStop = true
+        releaseHeldKeys("app left the foreground")
         startGrace()
     }
 
@@ -323,6 +324,8 @@ class RemoteController(private val context: Context) {
                 session = s; sessionNetwork = net
                 val reason = runInterruptible { s.run() }
                 trace("session ended: $reason (active features ${s.activeFeatures})")
+                // If the TV kept a held key across the disconnect, release it on reconnect.
+                if (heldKeys.isNotEmpty()) { orphanedKeys.addAll(heldKeys); heldKeys.clear() }
                 launchFailed?.complete(Unit)
                 session = null; sessionNetwork = null
                 voiceStop = true
@@ -357,6 +360,12 @@ class RemoteController(private val context: Context) {
         val s = session ?: return
         val pending = queue.drain(SystemClock.elapsedRealtime())
         pending.forEach { s.send(it) }
+        // After the queued commands, so a queued START_LONG is still followed by its release.
+        if (orphanedKeys.isNotEmpty()) {
+            val orphans = orphanedKeys.toList(); orphanedKeys.clear()
+            trace("→ releasing keys left held before the disconnect: $orphans")
+            orphans.forEach { s.send(Remote.keyInject(it, Remote.Direction.END_LONG)) }
+        }
         _state.update { it.copy(voiceSupported = s.activeFeatures and Remote.Feature.VOICE != 0) }
         setLink(Link.CONNECTED)
     }
@@ -408,10 +417,43 @@ class RemoteController(private val context: Context) {
             Remote.Key.VOLUME_MUTE -> _state.update { it.copy(muted = !it.muted) }
             Remote.Key.VOLUME_UP, Remote.Key.VOLUME_DOWN -> if (_state.value.muted) _state.update { it.copy(muted = false) }
         }
+        if (code == Remote.Key.VOLUME_UP || code == Remote.Key.VOLUME_DOWN || code == Remote.Key.VOLUME_MUTE) {
+            val s = session
+            trace("→ key $code SHORT" + if (s != null && s.ready && s.isOpen) "" else " (link down, queued)")
+        }
         send(Remote.keyInject(code, Remote.Direction.SHORT))
     }
-    fun keyDown(code: Int) = send(Remote.keyInject(code, Remote.Direction.START_LONG))
-    fun keyUp(code: Int) = send(Remote.keyInject(code, Remote.Direction.END_LONG))
+    fun keyDown(code: Int) {
+        heldKeys.add(code)
+        trace("→ key $code START_LONG")
+        send(Remote.keyInject(code, Remote.Direction.START_LONG))
+    }
+    fun keyUp(code: Int) {
+        heldKeys.remove(code)
+        trace("→ key $code END_LONG")
+        send(Remote.keyInject(code, Remote.Direction.END_LONG))
+    }
+
+    /**
+     * Keys for which START_LONG was sent and no END_LONG yet. A key left "held" on the TV can make
+     * later presses of that key (or keys it controls) misbehave, so any leftover is released when the
+     * app leaves the foreground, when a session ends, and right after the next session is ready.
+     */
+    private val heldKeys: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val orphanedKeys: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Sends END_LONG for every key still held ([reason] for diagnostics). */
+    fun releaseHeldKeys(reason: String) {
+        val held = heldKeys.toList()
+        if (held.isEmpty()) return
+        heldKeys.removeAll(held.toSet())
+        val s = session
+        val live = s != null && s.ready && s.isOpen
+        trace("releasing held keys $held ($reason)" + if (live) "" else ", link down: release on next connect")
+        for (k in held) {
+            if (live) s!!.send(Remote.keyInject(k, Remote.Direction.END_LONG)) else orphanedKeys.add(k)
+        }
+    }
     fun launch(link: String) = send(Remote.appLink(link))
 
     /** Completed when the TV answers an app link with remote_error or drops the session (= launch failed). */

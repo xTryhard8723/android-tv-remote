@@ -38,10 +38,17 @@ fun hapticTick(view: View?) = Haptics.play(view, Haptics.Kind.TICK)
 /** Touchpad swipe sensitivity multiplier (higher = shorter swipe per step). */
 @Volatile var TOUCHPAD_SENSITIVITY = 1f
 
+/** Longest a held button keeps auto-repeating (a lost release must never repeat forever). */
+const val REPEAT_MAX_MS = 15_000L
+
 /**
  * Runs the tap / long-press / auto-repeat state machine for one press. The SHORT for a tap is
  * sent on release for LONG_PRESS (so a hold can become START_LONG instead) and on touch-down for
  * the others, which makes them feel instantaneous.
+ *
+ * Every START_LONG is paired with an END_LONG: if the press coroutine is cancelled (the button leaves
+ * the screen, the activity is destroyed, …) after START_LONG went out, END_LONG is sent from `finally`.
+ * Auto-repeat stops after [REPEAT_MAX_MS] even if the release never arrives.
  */
 suspend fun runPress(code: Int, hold: Hold, sink: KeySink, view: View, awaitRelease: suspend () -> Unit) = coroutineScope {
     haptic(view)
@@ -51,15 +58,26 @@ suspend fun runPress(code: Int, hold: Hold, sink: KeySink, view: View, awaitRele
             sink.short(code)
             val job = launch {
                 delay(REPEAT_START_MS)
-                while (true) { sink.short(code); hapticTick(view); delay(REPEAT_EVERY_MS) }
+                var repeatedMs = 0L
+                while (repeatedMs < REPEAT_MAX_MS) {
+                    sink.short(code); hapticTick(view)
+                    val every = REPEAT_EVERY_MS.coerceAtLeast(20)
+                    delay(every); repeatedMs += every
+                }
             }
             awaitRelease(); job.cancel()
         }
         Hold.LONG_PRESS -> {
             var longStarted = false
+            var endSent = false
             val job = launch { delay(LONG_PRESS_MS); longStarted = true; haptic(view, true); sink.down(code) }
-            awaitRelease(); job.cancel()
-            if (longStarted) sink.up(code) else sink.short(code)
+            try {
+                awaitRelease(); job.cancel()
+                if (longStarted) { endSent = true; sink.up(code) } else sink.short(code)
+            } finally {
+                // Cancelled mid-hold (screen disposed, scope cancelled): never leave the key held on the TV.
+                if (longStarted && !endSent) { endSent = true; job.cancel(); sink.up(code) }
+            }
         }
     }
 }
@@ -74,8 +92,13 @@ fun Modifier.remoteKey(
         scope.launch {
             runPress(code, hold, sink, view) { released.await() }
         }
-        waitForUpOrCancellation()
-        released.complete(Unit)
-        onPressed(false)
+        try {
+            waitForUpOrCancellation()
+        } finally {
+            // Also when this gesture handler is cancelled (pointer input reset) while the finger is down,
+            // so a held press / auto-repeat always ends.
+            released.complete(Unit)
+            onPressed(false)
+        }
     }
 }
