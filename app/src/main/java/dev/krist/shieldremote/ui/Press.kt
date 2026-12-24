@@ -17,6 +17,12 @@ enum class Hold {
     LONG_PRESS,
     /** Tap = SHORT; hold = repeated SHORT presses (D-pad arrows, volume, seek). */
     REPEAT,
+    /**
+     * D-pad arrows, like a physical remote key: tap = SHORT on touch-down; if still held after
+     * [REPEAT_START_MS] the key goes down (START_LONG) and stays down, so the TV generates its own
+     * auto-repeat (needed e.g. by pointer/cursor modes that move while a key is held); release = END_LONG.
+     */
+    HOLD,
     /** Always a single SHORT on press. */
     SINGLE,
 }
@@ -41,6 +47,9 @@ fun hapticTick(view: View?) = Haptics.play(view, Haptics.Kind.TICK)
 /** Longest a held button keeps auto-repeating (a lost release must never repeat forever). */
 const val REPEAT_MAX_MS = 15_000L
 
+/** Longest a D-pad arrow stays held down (a lost release must never leave the key down forever). */
+const val HOLD_MAX_MS = 15_000L
+
 /**
  * Runs the tap / long-press / auto-repeat state machine for one press. The SHORT for a tap is
  * sent on release for LONG_PRESS (so a hold can become START_LONG instead) and on touch-down for
@@ -48,7 +57,8 @@ const val REPEAT_MAX_MS = 15_000L
  *
  * Every START_LONG is paired with an END_LONG: if the press coroutine is cancelled (the button leaves
  * the screen, the activity is destroyed, …) after START_LONG went out, END_LONG is sent from `finally`.
- * Auto-repeat stops after [REPEAT_MAX_MS] even if the release never arrives.
+ * Auto-repeat stops after [REPEAT_MAX_MS] even if the release never arrives. A HOLD key is released
+ * (END_LONG) after [HOLD_MAX_MS] even if the release never arrives, and on cancellation.
  */
 suspend fun runPress(code: Int, hold: Hold, sink: KeySink, view: View, awaitRelease: suspend () -> Unit) = coroutineScope {
     haptic(view)
@@ -66,6 +76,27 @@ suspend fun runPress(code: Int, hold: Hold, sink: KeySink, view: View, awaitRele
                 }
             }
             awaitRelease(); job.cancel()
+        }
+        Hold.HOLD -> {
+            sink.short(code)
+            var longStarted = false
+            var endSent = false
+            fun release() { if (longStarted && !endSent) { endSent = true; sink.up(code) } }
+            val job = launch {
+                delay(REPEAT_START_MS)
+                longStarted = true
+                sink.down(code)
+                delay(HOLD_MAX_MS)
+                release()
+            }
+            try {
+                awaitRelease(); job.cancel()
+                release()
+            } finally {
+                // Cancelled mid-hold (screen disposed, scope cancelled): never leave the key held on the TV.
+                job.cancel()
+                release()
+            }
         }
         Hold.LONG_PRESS -> {
             var longStarted = false

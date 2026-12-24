@@ -53,9 +53,12 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 
+/** Touchpad swipe: if the finger stops moving for this long, the held D-pad direction is released. */
+const val TOUCHPAD_HOLD_IDLE_MS = 300L
+
 private const val NONE = -1
 
-/** Circular D-pad: four arc segments + centre OK. Arrows auto-repeat when held, OK supports long-press. */
+/** Circular D-pad: four arc segments + centre OK. Arrows: tap = SHORT, held = key down until released (TV auto-repeats). OK supports long-press. */
 @Composable
 fun DPad(sink: KeySink, diameter: Dp, modifier: Modifier = Modifier) {
     val view = LocalView.current
@@ -87,7 +90,7 @@ fun DPad(sink: KeySink, diameter: Dp, modifier: Modifier = Modifier) {
                     active = code
                     val released = CompletableDeferred<Unit>()
                     scope.launch {
-                        runPress(code, if (code == Remote.Key.DPAD_CENTER) Hold.LONG_PRESS else Hold.REPEAT, sink, view) { released.await() }
+                        runPress(code, if (code == Remote.Key.DPAD_CENTER) Hold.LONG_PRESS else Hold.HOLD, sink, view) { released.await() }
                     }
                     try {
                         waitForUpOrCancellation()
@@ -171,6 +174,49 @@ fun TouchPad(sink: KeySink, modifier: Modifier = Modifier) {
                     var finished = false
                     var steps = 0
                     var twoFinger = false
+                    // The first swipe step is a SHORT press, as before. If the finger keeps swiping (second
+                    // step or more), that D-pad direction is held down (START_LONG) like a held arrow on a
+                    // physical remote, so pointer/cursor modes keep moving. No SHORT is sent while a direction
+                    // is held, so the key-down is never cut short by a key-up. The hold is released (END_LONG) when the
+                    // finger lifts, changes direction, rests for [TOUCHPAD_HOLD_IDLE_MS], hits [HOLD_MAX_MS],
+                    // or the gesture is cancelled.
+                    var heldDir = NONE
+                    var holdSince = 0L
+                    var holdCapped = false
+                    var idleJob: kotlinx.coroutines.Job? = null
+                    fun releaseDir() {
+                        idleJob?.cancel(); idleJob = null
+                        if (heldDir != NONE) { sink.up(heldDir); heldDir = NONE }
+                    }
+                    fun armIdle() {
+                        idleJob?.cancel()
+                        idleJob = scope.launch {
+                            kotlinx.coroutines.delay(TOUCHPAD_HOLD_IDLE_MS)
+                            // Runs on the main thread like the gesture loop, so no concurrent access.
+                            idleJob = null
+                            if (heldDir != NONE) { sink.up(heldDir); heldDir = NONE }
+                        }
+                    }
+                    /**
+                     * Hold bookkeeping for one swipe step. Returns true if the step is covered by a held
+                     * direction (then no SHORT is sent for it). The first step of a gesture is never held.
+                     */
+                    fun onStep(code: Int): Boolean {
+                        val now = System.currentTimeMillis()
+                        if (heldDir != NONE && now - holdSince > HOLD_MAX_MS) { releaseDir(); holdCapped = true }
+                        if (holdCapped) return false
+                        if (heldDir == NONE) {
+                            if (steps == 0) return false
+                            heldDir = code; holdSince = now
+                            sink.down(code)
+                        } else if (heldDir != code) {
+                            releaseDir()
+                            heldDir = code; holdSince = now
+                            sink.down(code)
+                        }
+                        armIdle()
+                        return true
+                    }
                     val longJob = scope.launch {
                         kotlinx.coroutines.delay(LONG_PRESS_MS)
                         if (!moved) { longSent = true; haptic(view, true); sink.down(Remote.Key.DPAD_CENTER) }
@@ -190,7 +236,8 @@ fun TouchPad(sink: KeySink, modifier: Modifier = Modifier) {
                                 val code = if (abs(acc.x) > abs(acc.y)) {
                                     if (acc.x > 0) Remote.Key.DPAD_RIGHT else Remote.Key.DPAD_LEFT
                                 } else if (acc.y > 0) Remote.Key.DPAD_DOWN else Remote.Key.DPAD_UP
-                                sink.short(code); steps++
+                                if (!onStep(code)) sink.short(code)
+                                steps++
                                 hapticTick(view)
                                 acc = when (code) {
                                     Remote.Key.DPAD_RIGHT -> acc.copy(x = acc.x - stepPx, y = 0f)
@@ -202,6 +249,7 @@ fun TouchPad(sink: KeySink, modifier: Modifier = Modifier) {
                         }
                     }
                     longJob.cancel()
+                    releaseDir()
                     if (twoFinger) { if (longSent) sink.up(Remote.Key.DPAD_CENTER); haptic(view); sink.short(Remote.Key.BACK) }
                     else if (longSent) sink.up(Remote.Key.DPAD_CENTER)
                     else if (!moved) {
@@ -220,6 +268,7 @@ fun TouchPad(sink: KeySink, modifier: Modifier = Modifier) {
                         // long-press and release a long OK that was already started.
                         if (!finished) {
                             longJob.cancel()
+                            releaseDir()
                             if (longSent) sink.up(Remote.Key.DPAD_CENTER)
                             flash = false
                         }
